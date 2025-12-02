@@ -1,0 +1,1 @@
+//! Simple messaging mod for OpenAgents

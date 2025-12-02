@@ -1,0 +1,1 @@
+//! Default workspace mod for OpenAgents
