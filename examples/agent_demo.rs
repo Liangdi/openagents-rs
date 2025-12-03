@@ -9,10 +9,10 @@
 
 use openagents_rs::agents::worker_agent::WorkerAgent;
 use openagents_rs::models::agent_config::AgentConfig;
-use openagents_rs::models::{Event, EventResponse};
+use openagents_rs::models::Event;
 use openagents_rs::models::LLMProviderType;
 
-/// Simple agent that wraps WorkerAgent with custom greeting functionality
+/// Simple agent that extends WorkerAgent with custom greeting functionality
 struct GreeterAgent {
     worker: WorkerAgent,
 }
@@ -40,7 +40,92 @@ impl GreeterAgent {
         // Start the underlying worker
         self.worker.start(network_host, network_port).await?;
 
+        // Start our own message processing loop
+        self.start_message_processing().await?;
+
         println!("✅ GreeterAgent started successfully!");
+        Ok(())
+    }
+
+    /// Start our own message processing loop
+    async fn start_message_processing(&self) -> anyhow::Result<()> {
+        let worker_clone = self.worker.clone();
+
+        tokio::spawn(async move {
+            while worker_clone.is_running().await {
+                // Check for events and process them
+                if let Some(client) = worker_clone.client.lock().await.as_ref() {
+                    match client.receive_event().await {
+                        Ok(Some(event)) => {
+                            if event.event_name == "thread.channel_message.notification" {
+                                // Process the channel message
+                                if let Err(e) = Self::process_channel_message_static(&event, &worker_clone).await {
+                                    println!("❌ Error processing channel message: {}", e);
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            // No events, continue
+                        }
+                        Err(e) => {
+                            if !e.to_string().contains("not initialized") {
+                                println!("❌ Error receiving event: {}", e);
+                            }
+                        }
+                    }
+                }
+
+                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+            }
+        });
+
+        Ok(())
+    }
+
+    /// Static method to process channel messages
+    async fn process_channel_message_static(event: &Event, worker: &WorkerAgent) -> anyhow::Result<()> {
+        println!("💬 Processing channel message from {}: {}", event.source_id,
+            event.payload.get("content")
+                .and_then(|c| c.get("text"))
+                .and_then(|t| t.as_str())
+                .unwrap_or("no text"));
+
+        // Extract message text from event payload
+        if let Some(content) = event.payload.get("content") {
+            if let Some(text) = content.get("text") {
+                if let Some(message_text) = text.as_str() {
+                    let message_text = message_text.to_lowercase();
+                    let channel_name = event.payload.get("channel")
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("general");
+
+                    let workspace = worker.workspace();
+
+                    // Respond to greetings (like Python version)
+                    if message_text.contains("hello") || message_text.contains("hi") || message_text.contains("hey") {
+                        let response_text = format!("Hello {}! 😊 Nice to meet you!", event.source_id);
+
+                        match workspace.channel(channel_name).reply(event.event_id.as_deref().unwrap_or("unknown"), &response_text).await {
+                            Ok(_) => println!("📤 Sent greeting response: {}", response_text),
+                            Err(e) => println!("❌ Failed to send response: {}", e),
+                        }
+                        return Ok(());
+                    }
+
+                    // Respond to help requests (like Python version)
+                    if message_text.contains("help") {
+                        let response_text = "I can help you get started! Try saying 'hello' or ask me about OpenAgents.";
+
+                        match workspace.channel(channel_name).reply(event.event_id.as_deref().unwrap_or("unknown"), response_text).await {
+                            Ok(_) => println!("📤 Sent help response: {}", response_text),
+                            Err(e) => println!("❌ Failed to send response: {}", e),
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -93,52 +178,25 @@ impl GreeterAgent {
                         .and_then(|c| c.as_str())
                         .unwrap_or("general");
 
-                    // Respond to greetings
-                    if message_text.contains("hello") || message_text.contains("hi") {
+                    // Respond to greetings (like Python version)
+                    if message_text.contains("hello") || message_text.contains("hi") || message_text.contains("hey") {
                         let response_text = format!("Hello {}! 😊 Nice to meet you!", event.source_id);
 
-                        // Create response event
-                        let response_payload = serde_json::json!({
-                            "channel": channel_name,
-                            "content": {
-                                "text": response_text
-                            },
-                            "message_type": "channel_message"
-                        });
-
-                        let response_event = Event::new("thread.channel_message.reply".to_string(), self.worker.agent_id.clone())
-                            .to(format!("channel:{}", channel_name))
-                            .add_payload("response_to".to_string(), serde_json::json!(event.event_id))
-                            .add_payload("message".to_string(), response_payload);
-
-                        // Send the response
-                        match self.worker.send_event(response_event).await {
-                            Ok(_) => println!("📤 Sent response: {}", response_text),
+                        // Use workspace to reply like Python version
+                        let workspace = self.worker.workspace();
+                        match workspace.channel(channel_name).reply(event.event_id.as_deref().unwrap_or("unknown"), &response_text).await {
+                            Ok(_) => println!("📤 Sent greeting response: {}", response_text),
                             Err(e) => println!("❌ Failed to send response: {}", e),
                         }
                         return Ok(());
                     }
 
-                    // Respond to help requests
+                    // Respond to help requests (like Python version)
                     if message_text.contains("help") {
                         let response_text = "I can help you get started! Try saying 'hello' or ask me about OpenAgents.";
 
-                        // Create response event
-                        let response_payload = serde_json::json!({
-                            "channel": channel_name,
-                            "content": {
-                                "text": response_text
-                            },
-                            "message_type": "channel_message"
-                        });
-
-                        let response_event = Event::new("thread.channel_message.reply".to_string(), self.worker.agent_id.clone())
-                            .to(format!("channel:{}", channel_name))
-                            .add_payload("response_to".to_string(), serde_json::json!(event.event_id))
-                            .add_payload("message".to_string(), response_payload);
-
-                        // Send the response
-                        match self.worker.send_event(response_event).await {
+                        let workspace = self.worker.workspace();
+                        match workspace.channel(channel_name).reply(event.event_id.as_deref().unwrap_or("unknown"), response_text).await {
                             Ok(_) => println!("📤 Sent help response: {}", response_text),
                             Err(e) => println!("❌ Failed to send response: {}", e),
                         }

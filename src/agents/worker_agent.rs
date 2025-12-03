@@ -30,14 +30,16 @@ impl<'a> Drop for ThreadGuard<'_> {
     }
 }
 
+
 /// A worker agent that can connect to networks and process events
+#[derive(Clone)]
 pub struct WorkerAgent {
     /// Agent identifier
     pub agent_id: String,
     /// Agent configuration
     config: AgentConfig,
     /// Client connection (when connected)
-    client: Arc<Mutex<Option<AgentClient>>>,
+    pub client: Arc<Mutex<Option<AgentClient>>>,
     /// Running state
     is_running: Arc<Mutex<bool>>,
     /// Event threads storage (thread_id -> EventThread)
@@ -109,8 +111,6 @@ impl WorkerAgent {
                     match client_ref.receive_event().await {
                         Ok(Some(event)) => {
                             println!("📨 Received event: {} from {}", event.event_name, event.source_id);
-                            // TODO: Process the event with proper lifetime management
-                            // For now, just log the event
                             println!("🔍 Event payload: {}", serde_json::to_string_pretty(&event.payload).unwrap_or_default());
                         }
                         Ok(None) => {
@@ -136,6 +136,26 @@ impl WorkerAgent {
         Ok(())
     }
 
+    
+    /// Simple event processing for basic channel message handling
+    async fn process_event_simple(event: &Event) {
+        match event.event_name.as_str() {
+            "thread.channel_message.notification" => {
+                println!("💬 Processing channel message from {}: {}",
+                    event.source_id,
+                    event.payload.get("content")
+                        .and_then(|c| c.get("text"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("no text"));
+            }
+            _ => {
+                println!("📝 Received event type: {}", event.event_name);
+            }
+        }
+    }
+
+    
+    
     /// Wait for the agent to stop
     pub async fn wait_for_stop(&self) {
         while *self.is_running.lock().await {
